@@ -1,0 +1,286 @@
+import React from 'react';
+import { Header } from './components/Header';
+import { ScannerFilters } from './components/ScannerFilters';
+import { SignalGrid } from './components/SignalGrid';
+import { PayoffVisualizerModal } from './components/PayoffVisualizerModal';
+import { PositionTracker } from './components/PositionTracker';
+import { IVRankHeatmap } from './components/IVRankHeatmap';
+import { AITradeAdvisorModal } from './components/AITradeAdvisorModal';
+import { OptionRulesDrawer } from './components/OptionRulesDrawer';
+import {
+  TradeSignal,
+  FilterCriteria,
+  SavedPosition,
+  MarketOverview,
+  OptionStrategyType,
+  MarketCategory,
+} from './types';
+import {
+  INITIAL_MARKET_OVERVIEW,
+  generateInitialSignals,
+  INITIAL_SAVED_POSITIONS,
+} from './data/mockMarketData';
+import { Sparkles, RefreshCw, Layers, Zap, X, AlertCircle } from 'lucide-react';
+
+const DEFAULT_FILTERS: FilterCriteria = {
+  minDte: 25,
+  maxDte: 60,
+  minIvRank: 45,
+  minPop: 65,
+  minNetCredit: 0.50,
+  maxRiskReward: 5.0,
+  strategies: [
+    'PUT_CREDIT_SPREAD',
+    'CALL_CREDIT_SPREAD',
+    'IRON_CONDOR',
+    'CASH_SECURED_PUT',
+    'JADE_LIZARD',
+    'SHORT_STRANGLE',
+  ],
+  sectors: [],
+  avoidEarnings: false,
+  searchQuery: '',
+  sortBy: 'signalScore',
+  sortOrder: 'desc',
+};
+
+export default function App() {
+  const [activeTab, setActiveTab] = React.useState<'SCANNER' | 'POSITIONS' | 'HEATMAP' | 'AI_ADVISOR'>('SCANNER');
+  const [marketOverview, setMarketOverview] = React.useState<MarketOverview>(INITIAL_MARKET_OVERVIEW);
+  const [signals, setSignals] = React.useState<TradeSignal[]>(generateInitialSignals());
+  const [positions, setPositions] = React.useState<SavedPosition[]>(INITIAL_SAVED_POSITIONS);
+  const [filters, setFilters] = React.useState<FilterCriteria>(DEFAULT_FILTERS);
+
+  // Modals
+  const [payoffSignal, setPayoffSignal] = React.useState<TradeSignal | null>(null);
+  const [aiEvalSignal, setAiEvalSignal] = React.useState<TradeSignal | null>(null);
+  const [isRulesOpen, setIsRulesOpen] = React.useState(false);
+
+  // AI Market Volatility Scan
+  const [isScanningAI, setIsScanningAI] = React.useState(false);
+  const [aiScanResult, setAiScanResult] = React.useState<string | null>(null);
+
+  // Filtered & Sorted Trade Signals
+  const filteredSignals = React.useMemo(() => {
+    return signals
+      .filter((sig) => {
+        // Search query
+        if (filters.searchQuery) {
+          const q = filters.searchQuery.toLowerCase();
+          const matchesSymbol = sig.symbol.toLowerCase().includes(q);
+          const matchesName = sig.companyName.toLowerCase().includes(q);
+          if (!matchesSymbol && !matchesName) return false;
+        }
+
+        // Strategy filter
+        if (filters.strategies.length > 0 && !filters.strategies.includes(sig.strategy)) {
+          return false;
+        }
+
+        // DTE range
+        if (sig.dte < filters.minDte || sig.dte > filters.maxDte) {
+          return false;
+        }
+
+        // Min IV Rank
+        if (sig.ivRank < filters.minIvRank) {
+          return false;
+        }
+
+        // Min POP
+        if (sig.pop < filters.minPop) {
+          return false;
+        }
+
+        // Sector filter
+        if (filters.sectors.length > 0 && !filters.sectors.includes(sig.sector)) {
+          return false;
+        }
+
+        // Avoid earnings
+        if (filters.avoidEarnings && sig.earningsBeforeExp) {
+          return false;
+        }
+
+        return true;
+      })
+      .sort((a, b) => {
+        let valA = a[filters.sortBy] as number;
+        let valB = b[filters.sortBy] as number;
+        return valB - valA;
+      });
+  }, [signals, filters]);
+
+  // Log trade signal to active positions
+  const handleLogTrade = (signal: TradeSignal, contracts = 1) => {
+    const existing = positions.find((p) => p.signal.id === signal.id);
+    if (existing) return;
+
+    const newPos: SavedPosition = {
+      id: `pos-${Date.now()}`,
+      signal,
+      entryDate: new Date().toISOString().split('T')[0],
+      entryPrice: signal.netCredit,
+      currentMarketValue: signal.netCredit * 0.9, // Start with small initial theta profit
+      contracts,
+      status: 'OPEN',
+      targetProfitPercent: 50,
+      stopLossPercent: 200,
+      pnl: Math.round(signal.netCredit * 0.1 * 100 * contracts),
+      pnlPercent: 10,
+      notes: 'Logged from Trade Signals Scanner.',
+    };
+
+    setPositions((prev) => [newPos, ...prev]);
+  };
+
+  // Close position
+  const handleClosePosition = (id: string) => {
+    setPositions((prev) => prev.filter((p) => p.id !== id));
+  };
+
+  // Roll position simulation
+  const handleRollPosition = (pos: SavedPosition) => {
+    alert(`Roll Trade Triggered for ${pos.signal.symbol}!\nRolling out 30 DTE into the next expiration cycle for +$0.65 net credit per contract.`);
+  };
+
+  // AI Market Scan trigger
+  const handleScanMarketAI = async () => {
+    setIsScanningAI(true);
+    try {
+      const res = await fetch('/api/ai/scan-market', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          signals: filteredSignals.slice(0, 6),
+          vix: marketOverview.vix,
+          spxIvRank: marketOverview.spxIvRank,
+          userFilter: filters,
+        }),
+      });
+      const data = await res.json();
+      if (data.analysis) {
+        setAiScanResult(data.analysis);
+      }
+    } catch (err) {
+      console.error(err);
+      alert('Failed to connect to AI market scanner server.');
+    } finally {
+      setIsScanningAI(false);
+    }
+  };
+
+  // Heatmap click handler
+  const handleSelectHeatmapTicker = (symbol: string) => {
+    setFilters((prev) => ({ ...prev, searchQuery: symbol }));
+    setActiveTab('SCANNER');
+  };
+
+  const loggedSignalIds = new Set(positions.map((p) => p.signal.id));
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 font-sans antialiased selection:bg-emerald-500 selection:text-slate-950 pb-16">
+      {/* Top Header & Volatility Ticker */}
+      <Header
+        overview={marketOverview}
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
+        openRules={() => setIsRulesOpen(true)}
+        onScanMarketAI={handleScanMarketAI}
+        isScanningAI={isScanningAI}
+        activePositionCount={positions.length}
+      />
+
+      {/* AI Market Scan Modal Overlay */}
+      {aiScanResult && (
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-4">
+          <div className="bg-slate-900 border border-emerald-500/50 rounded-2xl p-5 shadow-2xl relative space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2 text-emerald-400 font-bold text-sm font-sans">
+                <Sparkles className="w-5 h-5 text-emerald-400 fill-emerald-400/20" />
+                <span>Gemini AI Volatility Scan & Signal Ranking</span>
+              </div>
+              <button
+                onClick={() => setAiScanResult(null)}
+                className="p-1 text-slate-400 hover:text-white transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="text-xs text-slate-200 leading-relaxed font-sans whitespace-pre-wrap max-h-72 overflow-y-auto pr-1">
+              {aiScanResult}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6">
+        {/* Tab 1: Trade Signals Scanner */}
+        {activeTab === 'SCANNER' && (
+          <div className="space-y-6">
+            <ScannerFilters
+              filters={filters}
+              setFilters={setFilters}
+              onResetFilters={() => setFilters(DEFAULT_FILTERS)}
+              resultCount={filteredSignals.length}
+            />
+
+            <SignalGrid
+              signals={filteredSignals}
+              onOpenPayoff={(sig) => setPayoffSignal(sig)}
+              onAnalyzeAI={(sig) => setAiEvalSignal(sig)}
+              onLogTrade={(sig) => handleLogTrade(sig, 1)}
+              loggedSignalIds={loggedSignalIds}
+            />
+          </div>
+        )}
+
+        {/* Tab 2: Active Positions */}
+        {activeTab === 'POSITIONS' && (
+          <PositionTracker
+            positions={positions}
+            onClosePosition={handleClosePosition}
+            onRollPosition={handleRollPosition}
+          />
+        )}
+
+        {/* Tab 3: IV Rank Heatmap */}
+        {activeTab === 'HEATMAP' && (
+          <IVRankHeatmap onSelectTicker={handleSelectHeatmapTicker} />
+        )}
+
+        {/* Tab 4: AI Advisor Chat */}
+        {activeTab === 'AI_ADVISOR' && (
+          <AITradeAdvisorModal activePositions={positions} />
+        )}
+      </main>
+
+      {/* Interactive Risk Payoff Diagram Modal */}
+      {payoffSignal && (
+        <PayoffVisualizerModal
+          signal={payoffSignal}
+          onClose={() => setPayoffSignal(null)}
+          onLogTrade={(sig, qty) => handleLogTrade(sig, qty)}
+          isLogged={loggedSignalIds.has(payoffSignal.id)}
+        />
+      )}
+
+      {/* AI Single Trade Evaluation Modal */}
+      {aiEvalSignal && (
+        <AITradeAdvisorModal
+          selectedSignal={aiEvalSignal}
+          onClose={() => setAiEvalSignal(null)}
+          isModalMode={true}
+        />
+      )}
+
+      {/* Option Rules Drawer */}
+      <OptionRulesDrawer
+        isOpen={isRulesOpen}
+        onClose={() => setIsRulesOpen(false)}
+      />
+    </div>
+  );
+}
